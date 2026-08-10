@@ -85,25 +85,30 @@ def public_info():
 # PROTECTED ROUTE
 @app.get("/protected/profile")
 def protected_profile(request: Request):
-    """A locked door that requires a Bearer token to enter."""
-    # 1. Extract the Authorization header
+    """A locked door that verifies the Bearer token with Supabase."""
     auth_header = request.headers.get("Authorization")
     
-    # 2. Check if it is missing or doesn't start with "Bearer "
     if not auth_header or not auth_header.startswith("Bearer "):
         raise HTTPException(status_code=401, detail={"error": "Access token required"})
     
-    # 3. Extract just the token part (splitting "Bearer eyJhbG...")
     token = auth_header.split(" ")[1]
-    
-    # 4. Check if the token string is actually empty
     if not token:
         raise HTTPException(status_code=401, detail={"error": "Access token required"})
         
-    # If they made it this far, they presented a pass! 
-    # (We will verify if it's real in Stage 3)
-    return {"message": "You presented a token!", "token_received": token}
-
+    try:
+        # Ask Supabase to verify the token
+        response = supabase.auth.get_user(token)
+        user = response.user
+        
+        # Return safe metadata
+        return {
+            "id": user.id,
+            "email": user.email,
+            "created_at": user.created_at
+        }
+    except Exception:
+        raise HTTPException(status_code=401, detail={"error": "Invalid or expired token"})
+        
 @app.get("/tasks")
 def get_all_tasks():
     """Returns a list of all tasks from Postgres."""
