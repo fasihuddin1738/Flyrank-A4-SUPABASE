@@ -6,18 +6,25 @@ from psycopg.rows import dict_row
 # pyrefly: ignore [missing-import]
 from dotenv import load_dotenv
 # pyrefly: ignore [missing-import]
-from fastapi import FastAPI, Response
+from fastapi import FastAPI, Response, HTTPException
 # pyrefly: ignore [missing-import]
 from fastapi.responses import JSONResponse
 # pyrefly: ignore [missing-import]
 from pydantic import BaseModel
+# pyrefly: ignore [missing-import]
+from supabase import create_client, Client
 
 # Load the environment variables from the .env file
+load_dotenv()
 
 app = FastAPI()
-
-load_dotenv()
+# --- DATABASE & SUPABASE INITIALIZATION ---
 DATABASE_URL = os.getenv("DATABASE_URL")
+SUPABASE_URL = os.getenv("SUPABASE_URL")
+SUPABASE_KEY = os.getenv("SUPABASE_KEY")
+
+# Create the global supabase client object so the routes can use it
+supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
 
 def get_db():
     """Helper connection function that returns rows formatted like dictionaries."""
@@ -49,6 +56,10 @@ def init_db():
 # Run the database initialization when the file loads
 init_db()
 
+class UserCredentials(BaseModel):
+    email: str
+    password: str
+
 class TaskCreate(BaseModel):
     title: str | None = None 
 
@@ -65,7 +76,6 @@ def read_root():
 def health():
     return {"status": "ok"}
 
-# Stage 2: Read from Postgres
 @app.get("/tasks")
 def get_all_tasks():
     """Returns a list of all tasks from Postgres."""
@@ -102,7 +112,37 @@ def get_task(id: int):
 
     return dict(row)
 
-# Stage 3
+@app.post("/auth/signup", status_code=201)
+def signup(credentials: UserCredentials):
+    if not credentials.email or not credentials.password:
+        raise HTTPException(status_code=400, detail="Email and password are required")
+    
+    try:
+        response = supabase.auth.sign_up({
+            "email": credentials.email,
+            "password": credentials.password
+        })
+        return response.user
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+@app.post("/auth/login", status_code=200)
+def login(credentials: UserCredentials):
+    if not credentials.email or not credentials.password:
+        raise HTTPException(status_code=400, detail="Email and password are required")
+    
+    try:
+        response = supabase.auth.sign_in_with_password({
+            "email": credentials.email,
+            "password": credentials.password
+        })
+        return {
+            "access_token": response.session.access_token,
+            "refresh_token": response.session.refresh_token
+        }
+    except Exception:
+        raise HTTPException(status_code=401, detail={"error": "Invalid login credentials"})
+
 @app.post("/tasks", status_code=201, responses={400: {"description": "Invalid input - Title is missing or empty"}})
 def create_task(task_in: TaskCreate):
     """Creates a new task and assigns it a unique ID."""
