@@ -1,0 +1,183 @@
+import os
+# pyrefly: ignore [missing-import]
+import psycopg
+# pyrefly: ignore [missing-import]
+from psycopg.rows import dict_row
+# pyrefly: ignore [missing-import]
+from dotenv import load_dotenv
+# pyrefly: ignore [missing-import]
+from fastapi import FastAPI, Response
+# pyrefly: ignore [missing-import]
+from fastapi.responses import JSONResponse
+# pyrefly: ignore [missing-import]
+from pydantic import BaseModel
+
+# Load the environment variables from the .env file
+
+app = FastAPI()
+
+load_dotenv()
+DATABASE_URL = os.getenv("DATABASE_URL")
+
+def get_db():
+    """Helper connection function that returns rows formatted like dictionaries."""
+    # We use dict_row to mimic how sqlite3.Row worked!
+    return psycopg.connect(DATABASE_URL, row_factory=dict_row)
+
+def init_db():
+    """Creates table and seeds default tasks if the database is empty."""
+    with psycopg.connect(DATABASE_URL) as conn:
+        with conn.cursor() as cursor:
+            # 1. Create the table if it doesn't exist
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS tasks (
+                    id SERIAL PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    done BOOLEAN DEFAULT FALSE
+                );
+            """)
+
+    # 2. Check if the table is empty
+            cursor.execute("SELECT COUNT(*) FROM tasks;")
+            count = cursor.fetchone()[0]
+            
+            # 3. Seed 3 default tasks if empty
+            if count == 0:
+                cursor.execute("INSERT INTO tasks (title, done) VALUES (%s, %s)", ("Master Docker", False))
+                cursor.execute("INSERT INTO tasks (title, done) VALUES (%s, %s)", ("Learn Postgres", False))
+                cursor.execute("INSERT INTO tasks (title, done) VALUES (%s, %s)", ("Build an API", True))
+# Run the database initialization when the file loads
+init_db()
+
+class TaskCreate(BaseModel):
+    title: str | None = None 
+
+class TaskUpdate(BaseModel):
+    title: str | None = None
+    done: bool | None = None
+
+
+@app.get("/")
+def read_root():
+    return {"name": "Task API", "version": "1.0", "endpoints": ["/tasks"]}
+
+@app.get("/health")
+def health():
+    return {"status": "ok"}
+
+# Stage 2: Read from Postgres
+@app.get("/tasks")
+def get_all_tasks():
+    """Returns a list of all tasks from Postgres."""
+    conn = get_db()
+    cursor = conn.cursor()
+
+    # No parameters needed for a fetch all
+    cursor.execute("SELECT * FROM tasks")
+
+    # dict_row automatically makes these act like dictionaries
+    tasks = [dict(row) for row in cursor.fetchall()]
+    
+    cursor.close()
+    conn.close()
+
+    return tasks
+
+@app.get("/tasks/{id}", responses={404: {"description": "Task not found"}})
+def get_task(id: int):
+    """Returns a single task matching the provided ID."""
+    conn = get_db()
+    cursor = conn.cursor()
+
+    # Swapped the SQLite '?' for the Postgres '%s'
+    cursor.execute("SELECT * FROM tasks WHERE id = %s", (id,))
+    row = cursor.fetchone()
+    
+    cursor.close()
+    conn.close()
+    
+    if row is None:
+        # Note: Updated exactly to the assignment's requested error message
+        return JSONResponse(status_code=404, content={"error": "Task not found"})
+
+    return dict(row)
+
+# Stage 3
+@app.post("/tasks", status_code=201, responses={400: {"description": "Invalid input - Title is missing or empty"}})
+def create_task(task_in: TaskCreate):
+    """Creates a new task and assigns it a unique ID."""
+    if not task_in.title or not task_in.title.strip():
+        return JSONResponse(status_code=400, content={"error": "Title is missing or empty"})
+    
+    conn = get_db()
+    cursor = conn.cursor()
+
+    # We use RETURNING * to immediately get the new row back from Postgres
+    cursor.execute(
+        "INSERT INTO tasks (title, done) VALUES (%s, %s) RETURNING *",
+        (task_in.title.strip(), False)
+    )
+    new_task = dict(cursor.fetchone())
+    conn.commit()
+    
+    cursor.close()
+    conn.close()
+
+    return JSONResponse(status_code=201, content=new_task)
+
+@app.put("/tasks/{id}", responses={400: {"description": "Invalid body"}, 404: {"description": "Task not found"}})
+def update_task(id: int, task_in: TaskUpdate):
+    """Updates the title or completion status of an existing task."""
+    if task_in.title is None and task_in.done is None:
+        return JSONResponse(status_code=400, content={"error": "Body cannot be empty"})
+
+    if task_in.title is not None and not task_in.title.strip():
+        return JSONResponse(status_code=400, content={"error": "Title cannot be empty"})
+    
+    conn = get_db()
+    cursor = conn.cursor()
+
+    cursor.execute("SELECT * FROM tasks WHERE id = %s", (id,))
+    row = cursor.fetchone()
+
+    if row is None:
+        cursor.close()
+        conn.close()
+        return JSONResponse(status_code=404, content={"error": "Task not found"})
+
+    existing_task = dict(row)
+    new_title = task_in.title.strip() if task_in.title is not None else existing_task["title"]
+    
+    # Postgres uses actual booleans (True/False) instead of integers (1/0)
+    new_done = task_in.done if task_in.done is not None else existing_task["done"]
+    
+    cursor.execute(
+        "UPDATE tasks SET title = %s, done = %s WHERE id = %s RETURNING *",
+        (new_title, new_done, id)
+    )
+    updated_task = dict(cursor.fetchone())
+    conn.commit()
+    
+    cursor.close()
+    conn.close()
+
+    return updated_task
+    
+@app.delete("/tasks/{id}", status_code=204, responses={404: {"description": "Task not found"}})
+def delete_task(id: int):
+    """Deletes a task from the list based on its ID."""
+    conn = get_db()
+    cursor = conn.cursor()
+
+    cursor.execute("DELETE FROM tasks WHERE id = %s", (id,))
+    deleted_count = cursor.rowcount
+    conn.commit()
+
+    cursor.close()
+    conn.close()
+
+    if deleted_count == 0:
+        return JSONResponse(status_code=404, content={"error": "Task not found"})
+
+    # Returns a 204 No Content on a successful delete
+    return Response(status_code=204)
