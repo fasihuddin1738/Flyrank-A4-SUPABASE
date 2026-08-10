@@ -6,7 +6,7 @@ from psycopg.rows import dict_row
 # pyrefly: ignore [missing-import]
 from dotenv import load_dotenv
 # pyrefly: ignore [missing-import]
-from fastapi import FastAPI, Response, HTTPException
+from fastapi import FastAPI, Response, HTTPException, Request
 # pyrefly: ignore [missing-import]
 from fastapi.responses import JSONResponse
 # pyrefly: ignore [missing-import]
@@ -75,6 +75,34 @@ def read_root():
 @app.get("/health")
 def health():
     return {"status": "ok"}
+
+# PUBLIC LOBBY
+@app.get("/public/info", status_code=200)
+def public_info():
+    """A public lobby anyone can enter."""
+    return {"message": "Welcome stranger! This info is public."}
+
+# PROTECTED ROUTE
+@app.get("/protected/profile")
+def protected_profile(request: Request):
+    """A locked door that requires a Bearer token to enter."""
+    # 1. Extract the Authorization header
+    auth_header = request.headers.get("Authorization")
+    
+    # 2. Check if it is missing or doesn't start with "Bearer "
+    if not auth_header or not auth_header.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail={"error": "Access token required"})
+    
+    # 3. Extract just the token part (splitting "Bearer eyJhbG...")
+    token = auth_header.split(" ")[1]
+    
+    # 4. Check if the token string is actually empty
+    if not token:
+        raise HTTPException(status_code=401, detail={"error": "Access token required"})
+        
+    # If they made it this far, they presented a pass! 
+    # (We will verify if it's real in Stage 3)
+    return {"message": "You presented a token!", "token_received": token}
 
 @app.get("/tasks")
 def get_all_tasks():
