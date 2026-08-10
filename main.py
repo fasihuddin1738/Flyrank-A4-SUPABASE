@@ -6,9 +6,11 @@ from psycopg.rows import dict_row
 # pyrefly: ignore [missing-import]
 from dotenv import load_dotenv
 # pyrefly: ignore [missing-import]
-from fastapi import FastAPI, Response, HTTPException, Request
+from fastapi import FastAPI, Response, HTTPException, Request, Depends
 # pyrefly: ignore [missing-import]
 from fastapi.responses import JSONResponse
+# pyrefly: ignore [missing-import]
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 # pyrefly: ignore [missing-import]
 from pydantic import BaseModel
 # pyrefly: ignore [missing-import]
@@ -67,6 +69,18 @@ class TaskUpdate(BaseModel):
     title: str | None = None
     done: bool | None = None
 
+# This initializes the security scheme for FastAPI
+security = HTTPBearer()
+
+def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(security)):
+    """Reusable dependency to verify the token and inject the user."""
+    token = credentials.credentials
+    try:
+        # Ask Supabase to verify the token
+        response = supabase.auth.get_user(token)
+        return response.user
+    except Exception:
+        raise HTTPException(status_code=401, detail={"error": "Invalid or expired token"})
 
 @app.get("/")
 def read_root():
@@ -84,31 +98,14 @@ def public_info():
 
 # PROTECTED ROUTE
 @app.get("/protected/profile")
-def protected_profile(request: Request):
-    """A locked door that verifies the Bearer token with Supabase."""
-    auth_header = request.headers.get("Authorization")
-    
-    if not auth_header or not auth_header.startswith("Bearer "):
-        raise HTTPException(status_code=401, detail={"error": "Access token required"})
-    
-    token = auth_header.split(" ")[1]
-    if not token:
-        raise HTTPException(status_code=401, detail={"error": "Access token required"})
-        
-    try:
-        # Ask Supabase to verify the token
-        response = supabase.auth.get_user(token)
-        user = response.user
-        
-        # Return safe metadata
-        return {
-            "id": user.id,
-            "email": user.email,
-            "created_at": user.created_at
-        }
-    except Exception:
-        raise HTTPException(status_code=401, detail={"error": "Invalid or expired token"})
-        
+def protected_profile(user = Depends(get_current_user)):
+    """A locked door, now protected by our reusable guard."""
+    return {
+        "id": user.id,
+        "email": user.email,
+        "created_at": user.created_at
+    }
+
 @app.get("/tasks")
 def get_all_tasks():
     """Returns a list of all tasks from Postgres."""
@@ -175,6 +172,21 @@ def login(credentials: UserCredentials):
         }
     except Exception:
         raise HTTPException(status_code=401, detail={"error": "Invalid login credentials"})
+
+@app.post("/auth/logout", status_code=204)
+def logout(user = Depends(get_current_user)):
+    """Ends the user's session."""
+    try:
+        supabase.auth.sign_out()
+        return Response(status_code=204)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+# Guard
+@app.get("/protected/dashboard")
+def protected_dashboard(user = Depends(get_current_user)):
+    """A second protected door to prove middleware reusability."""
+    return {"message": f"Welcome to your private dashboard, {user.email}!"}
 
 @app.post("/tasks", status_code=201, responses={400: {"description": "Invalid input - Title is missing or empty"}})
 def create_task(task_in: TaskCreate):
